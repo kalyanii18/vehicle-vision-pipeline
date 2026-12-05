@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vehicle Analytics</title>
+<style>
+  :root {
+    --asphalt: #14171c;   /* page */
+    --panel:   #1c2027;   /* surfaces */
+    --edge:    #2b313b;   /* borders */
+    --text:    #e8eaee;
+    --muted:   #8f98a6;
+    --marking: #f2b134;   /* lane-marking amber: the counting line + primary accent */
+    --in:      #43d9a0;
+    --out:     #ff7a6b;
+    --blue:    #6aa7ff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--asphalt); color: var(--text);
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .num { font-variant-numeric: tabular-nums; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 14px 24px; border-bottom: 2px dashed var(--marking); }   /* road-marking rule */
+  h1 { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: .01em; }
+  .status { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--out); }
+  .dot.live { background: var(--in); }
+  main { display: grid; gap: 16px; padding: 16px 24px 32px;
+    grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); }
+  section { background: var(--panel); border: 1px solid var(--edge); border-radius: 6px; padding: 14px 16px; }
+  h2 { margin: 0 0 10px; font-size: 13px; font-weight: 600; color: var(--muted); }
+  .video { grid-row: span 2; padding: 0; overflow: hidden; position: relative; background: #000; }
+  .video img { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: contain; }
+  .video .empty { position: absolute; inset: 0; display: grid; place-items: center; text-align: center;
+    color: var(--muted); padding: 24px; }
+  .kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 0; background: none; border: 0; }
+  .kpi { background: var(--panel); border: 1px solid var(--edge); border-radius: 6px; padding: 12px 14px; }
+  .kpi b { display: block; font-size: 34px; line-height: 1.1; font-weight: 650; }
+  .kpi span { color: var(--muted); font-size: 13px; }
+  .kpi.total { grid-column: span 2; border-left: 4px solid var(--marking); }
+  .kpi.total b { font-size: 52px; }
+  .kpi.in b { color: var(--in); } .kpi.out b { color: var(--out); }
+  .row { grid-column: 1 / -1; display: grid; gap: 16px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .chart { height: 240px; position: relative; }
+  ul { list-style: none; margin: 0; padding: 0; max-height: 240px; overflow: auto; }
+  li { display: flex; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--edge); font-size: 14px; }
+  li:last-child { border-bottom: 0; }
+  .tag.in { color: var(--in); } .tag.out { color: var(--out); }
+  .muted { color: var(--muted); }
+  @media (max-width: 1000px) { main { grid-template-columns: 1fr; } .row { grid-template-columns: 1fr; } .video { grid-row: auto; } }
+  :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Vehicle analytics</h1>
+  <div class="status"><span class="dot" id="dot"></span><span id="status">Waiting for pipeline</span>
+    <span class="num" id="uptime"></span></div>
+</header>
+
+<main>
+  <section class="video">
+    <img id="feed" alt="Annotated live video from the pipeline" src="/video_feed">
+    <div class="empty" id="empty">No video yet. Start the pipeline with <code>&nbsp;--output dashboard&nbsp;</code>.</div>
+  </section>
+
+  <div class="kpis">
+    <div class="kpi total"><b class="num" id="k-unique">0</b><span>Vehicles counted</span></div>
+    <div class="kpi"><b class="num" id="k-current">0</b><span>In view now</span></div>
+    <div class="kpi"><b class="num" id="k-fps">0</b><span>Frames per second</span></div>
+    <div class="kpi in"><b class="num" id="k-in">0</b><span>Crossed the line: in</span></div>
+    <div class="kpi out"><b class="num" id="k-out">0</b><span>Crossed the line: out</span></div>
+  </div>
+
+  <div class="row">
+    <section><h2 id="type-title">Vehicle types</h2><div class="chart"><canvas id="c-types"></canvas></div></section>
+    <section><h2>Vehicles in view and FPS, last 2 minutes</h2><div class="chart"><canvas id="c-time"></canvas></div></section>
+    <section><h2>Latest line crossings</h2><ul id="events"><li class="muted">No crossings yet</li></ul></section>
+  </div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const PALETTE = ["#f2b134", "#6aa7ff", "#43d9a0", "#ff7a6b", "#c28bff", "#7fd6e0", "#d6d36b"];
+Chart.defaults.color = "#8f98a6";
+Chart.defaults.borderColor = "#2b313b";
+Chart.defaults.animation = false;                      // redraw instantly; data updates twice a second
+
+const typeChart = new Chart($("c-types"), {
+  type: "doughnut",
+  data: { labels: [], datasets: [{ data: [], backgroundColor: PALETTE, borderColor: "#1c2027" }] },
+  options: { maintainAspectRatio: false, plugins: { legend: { position: "right" } } },
+});
+const timeChart = new Chart($("c-time"), {
+  type: "line",
+  data: { labels: [], datasets: [
+    { label: "In view", data: [], borderColor: "#f2b134", yAxisID: "y", tension: .25, pointRadius: 0 },
+    { label: "FPS", data: [], borderColor: "#6aa7ff", yAxisID: "y1", tension: .25, pointRadius: 0 },
+  ]},
+  options: { maintainAspectRatio: false, scales: {
+    x: { ticks: { maxTicksLimit: 6 } },
+    y: { beginAtZero: true, position: "left", ticks: { precision: 0 } },
+    y1: { beginAtZero: true, position: "right", grid: { drawOnChartArea: false } } } },
+});
+
+function render(m) {
+  $("k-unique").textContent = m.unique.total;
+  $("k-current").textContent = m.current.total;
+  $("k-fps").textContent = m.fps.toFixed(1);
+  $("k-in").textContent = m.line.in.total;
+  $("k-out").textContent = m.line.out.total;
+  $("uptime").textContent = "up " + Math.floor(m.uptime_sec / 60) + "m " + Math.floor(m.uptime_sec % 60) + "s";
+
+  const hasTypes = Object.keys(m.unique.by_type).length > 0;
+  const src = hasTypes ? m.unique.by_type : m.unique.by_class;
+  $("type-title").textContent = hasTypes ? "Vehicle types" : "Detected classes";
+  typeChart.data.labels = Object.keys(src);
+  typeChart.data.datasets[0].data = Object.values(src);
+  typeChart.update();
+
+  timeChart.data.labels = m.history.map(h => Math.round(h.t) + "s");
+  timeChart.data.datasets[0].data = m.history.map(h => h.vehicles);
+  timeChart.data.datasets[1].data = m.history.map(h => h.fps);
+  timeChart.update();
+
+  const ul = $("events");
+  ul.replaceChildren();
+  if (!m.events.length) { ul.innerHTML = '<li class="muted">No crossings yet</li>'; }
+  for (const e of m.events) {
+    const li = document.createElement("li");
+    const left = document.createElement("span");
+    left.textContent = `${e.time}  ${e.type || e.label} #${e.track_id}`;
+    const right = document.createElement("span");
+    right.className = "tag " + e.direction;
+    right.textContent = e.direction;
+    li.append(left, right);
+    ul.append(li);
+  }
+}
+
+let lastMessage = 0;
+function connect() {
+  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+  ws.onmessage = ev => { lastMessage = Date.now(); render(JSON.parse(ev.data)); };
+  ws.onclose = () => setTimeout(connect, 1500);        // auto-reconnect
+}
+connect();
+
+// "Live" only while metrics keep arriving.
+setInterval(() => {
+  const live = Date.now() - lastMessage < 3000;
+  $("dot").classList.toggle("live", live);
+  $("status").textContent = live ? "Live" : "Waiting for pipeline";
+}, 1000);
+
+// Hide the placeholder once the first video frame has loaded.
+$("feed").onload = () => { $("empty").style.display = "none"; };
+</script>
+</body>
+</html>

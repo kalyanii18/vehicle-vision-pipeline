@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.engine
+output/*
+!output/.gitkeep
+data/*
+!data/.gitkeep
+configs/pgie_config.txt
+configs/sgie_vehicletype_config.txt
+.venv/

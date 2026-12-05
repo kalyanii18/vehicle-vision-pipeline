@@ -1,0 +1,31 @@
+# docker compose up --build      then open http://localhost:8000
+services:
+  dashboard:
+    build:
+      context: .
+      dockerfile: dashboard/Dockerfile
+    ports: ["8000:8000"]
+    restart: unless-stopped
+
+  pipeline:
+    build: .
+    depends_on: [dashboard]
+    environment:
+      DASHBOARD_URL: http://dashboard:8000
+      # SOURCE_URI: rtsp://user:pass@camera-ip:554/stream     # uncomment to use a live camera
+    volumes:
+      - ./configs:/app/configs      # edit config without rebuilding
+      - ./data:/app/data            # drop your own videos here (use uri: /app/data/<file>)
+      - ./output:/app/output
+      - trt-engines:/opt/nvidia/deepstream/deepstream/samples/models   # cache TensorRT engines
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu, video, utility, compute]
+    restart: on-failure
+
+volumes:
+  trt-engines:
